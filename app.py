@@ -40,13 +40,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 STATE_PATH = os.path.join(BASE_DIR, "state.json")
 CF_API = "https://api.cloudflare.com/client/v4"
-VERSION = "20261126-gtm4"
+VERSION = "20261214-gtm5"
 
 DEFAULT_CONFIG = {
     "cloudflare": {"api_token": "", "zone_id": "", "record_name": "main.example.com", "record_type": "CNAME"},
     "probe": {
         "interval_seconds": 60, "timeout_seconds": 10, "fail_threshold": 2,
         "decision_mode": "smart", "api_url": "https://v2.xxapi.cn/api/ping?url={target}", "record_ttl": 60,
+        "disabled_probe_interval_seconds": 300, "recovery_success_threshold": 20,
     },
     "scheduler": {"slice_seconds": 300},
     "auto_window": {"enabled": False, "start": "00:00", "end": "23:59"},
@@ -75,7 +76,7 @@ _background_thread = None
 def new_state():
     return {
         "current": "", "current_target": "", "record_id": "", "records": {}, "nodes": {},
-        "logs": [], "started_at": "", "last_round": "", "cf_error": "", "cf_loaded": False,
+        "logs": [], "started_at": "", "last_round": "", "last_round_ts": 0, "cf_error": "", "cf_loaded": False,
         "dns_records": [], "owned_records": {}, "dns_scope": "", "unmanaged_records": [],
         "weighted": {"acc": {}, "last_slice": 0}, "last_switch_ts": 0,
         "probing": False, "last_probe_error": "", "simulation": {}, "cf_observed_at": "", "cf_stale": True,
@@ -247,7 +248,9 @@ def validate_config(candidate):
         raise ValidationError("mode 非法")
     if candidate["mode"] == "round_robin" and cf["record_type"] != "A":
         raise ValidationError("round_robin 需要主域名使用 A 记录")
-    for key, low, high in (("interval_seconds", 10, 86400), ("timeout_seconds", 3, 60), ("fail_threshold", 1, 10)):
+    for key, low, high in (("interval_seconds", 10, 86400), ("timeout_seconds", 3, 60),
+                           ("fail_threshold", 1, 10), ("disabled_probe_interval_seconds", 60, 86400),
+                           ("recovery_success_threshold", 1, 100)):
         probe[key] = int_value(probe.get(key), key, low, high)
     probe["record_ttl"] = int_value(probe.get("record_ttl"), "record_ttl", 1, 86400)
     if probe["record_ttl"] != 1 and probe["record_ttl"] < 60:
@@ -373,6 +376,11 @@ def commit_config(candidate):
                 old = previous_nodes.get(node["target"])
                 if old is None or old.get("port", 443) != node["port"]:
                     state["nodes"].pop(node["target"], None)
+                elif old["enabled"] != node["enabled"]:
+                    # 低频观察样本不能计入重新启用后的连续健康或失败轮数。
+                    cached = state["nodes"].get(node["target"])
+                    if cached:
+                        cached.update(succ=0, fail=0, effective_healthy=False)
         app.secret_key = candidate["web"]["secret"]
         app.config["SESSION_COOKIE_SECURE"] = candidate["web"].get("cookie_secure", False)
     return candidate
@@ -744,17 +752,8 @@ def judge(node: dict, decision_mode=None) -> bool:
     return api_ok
 
 
-def node_verdict(api_status, tcp_status, icmp_ever_ok=False) -> str:
-    # 保留原展示字段；实际调度统一使用 judge() 的配置化结论。
-    if api_status == "ok":
-        return "正常"
-    if api_status == "fail":
-        return "国内探测失败"
-    if tcp_status == "ok":
-        return "正常"
-    if tcp_status == "fail":
-        return "异常"
-    return "未知"
+def node_verdict(healthy) -> str:
+    return "未知" if healthy is None else "正常" if healthy else "异常"
 
 # ---------------------------------------------------------------- 切换 / 调度
 
@@ -958,11 +957,14 @@ def node_sync_status(target: str, healthy, ip) -> str:
 def _probe_one(node, probe_cfg):
     target = node["target"]
     ip = resolve_ip(target)
-    api = probe_api(target, probe_cfg)
+    mode = probe_cfg.get("decision_mode", "smart")
+    api = {"status": "skipped", "latency": None, "error": ""}
+    if mode != "tcp_only":
+        api = probe_api(target, probe_cfg)
     tcp = probe_tcp(target, node["port"], probe_cfg)
     result = {"api": api, "tcp": tcp, "ip": ip}
-    result["healthy"] = judge(result, probe_cfg["decision_mode"])
-    result["verdict"] = node_verdict(api.get("status"), tcp.get("status"))
+    result["healthy"] = judge(result, mode)
+    result["verdict"] = node_verdict(result["healthy"])
     return result
 
 
@@ -977,9 +979,21 @@ def probe_round(_acquired=False) -> bool:
     try:
         results = {}
         nodes_cfg = snapshot.get("nodes", [])
-        if nodes_cfg:
-            with ThreadPoolExecutor(max_workers=min(8, len(nodes_cfg)), thread_name_prefix="gtm-probe") as pool:
-                futures = {pool.submit(_probe_one, node, snapshot["probe"]): node["target"] for node in nodes_cfg}
+        disabled_interval = snapshot["probe"].get("disabled_probe_interval_seconds", 300)
+        now_ts = time.time()
+        nodes_to_probe = []
+        with lock:
+            for node in nodes_cfg:
+                if node.get("enabled", True):
+                    nodes_to_probe.append(node)
+                    continue
+                previous = state["nodes"].get(node["target"], {})
+                last_probe = previous.get("last_probe_ts", 0)
+                if not isinstance(last_probe, (int, float)) or now_ts - last_probe >= disabled_interval:
+                    nodes_to_probe.append(node)
+        if nodes_to_probe:
+            with ThreadPoolExecutor(max_workers=min(8, len(nodes_to_probe)), thread_name_prefix="gtm-probe") as pool:
+                futures = {pool.submit(_probe_one, node, snapshot["probe"]): node["target"] for node in nodes_to_probe}
                 for future in as_completed(futures):
                     results[futures[future]] = future.result()
         # 配置提交与探测结果应用串行；网络探测期间允许编辑，旧结果整轮丢弃。
@@ -989,9 +1003,8 @@ def probe_round(_acquired=False) -> bool:
                     state["last_probe_error"] = "探测期间配置发生变化，已丢弃旧结果，请重新探测"
                     return False
                 threshold = config["probe"]["fail_threshold"]
-                for node in nodes_cfg:
-                    target = node["target"]
-                    result = results[target]
+                probe_ts = time.time()
+                for target, result in results.items():
                     previous = state["nodes"].get(target, {})
                     failures = 0 if result["healthy"] else previous.get("fail", 0) + 1
                     effective = result["healthy"] or (previous.get("effective_healthy", previous.get("healthy", False)) and failures < threshold)
@@ -1000,9 +1013,11 @@ def probe_round(_acquired=False) -> bool:
                         **result, "fail": failures, "succ": previous.get("succ", 0) + 1 if result["healthy"] else 0,
                         "last_ip": (result.get("ip") if result["healthy"] and result.get("ip")
                                     else previous.get("last_ip") or previous.get("ip") or result.get("ip")),
-                        "last_check": now_str(), "icmp_ever_ok": previous.get("icmp_ever_ok", False) or result["api"].get("status") == "ok",
+                        "last_check": now_str(), "last_probe_ts": probe_ts,
+                        "icmp_ever_ok": previous.get("icmp_ever_ok", False) or result["api"].get("status") == "ok",
                     }
                 state["last_round"] = now_str()
+                state["last_round_ts"] = probe_ts
             # current 只来自 Cloudflare；读取失败时禁止基于猜测调度。
             if not config["dry_run"] and not refresh_from_cf():
                 return False
@@ -1014,19 +1029,45 @@ def probe_round(_acquired=False) -> bool:
                 return sync_round_robin(results)
             current = state.get("current_target") or state["current"]
             if config["cloudflare"]["record_type"] == "A":
-                current = next((node["target"] for node in nodes_cfg if results[node["target"]].get("ip") == state["current"]), current)
+                # 停用节点不一定参加了本轮，不能用缺失结果覆盖 Cloudflare 的映射。
+                current = next((n["target"] for n in nodes_cfg if n["enabled"] and state["current"]
+                                and results.get(n["target"], {}).get("ip") == state["current"]), current)
             healthy = [(node["target"], node["weight"]) for node in nodes_cfg if node["enabled"] and results[node["target"]]["healthy"]]
             if not healthy:
                 log("所有启用节点均不健康，保持当前解析不变", "warn")
                 return True
             current_result = results.get(current, {})
-            unavailable = not any(node["target"] == current for node in nodes_cfg)
-            failed = not current_result.get("healthy") and state["nodes"].get(current, {}).get("fail", 0) >= threshold
-            # 自动参与开关只影响候选池；健康的手动当前节点保留原 failover 语义。
-            # 已删除或外部目标不受失败计数约束；配置本身绝不伪造 DNS 切换。
+            enabled_targets = [node["target"] for node in nodes_cfg if node["enabled"]]
+            preferred = enabled_targets[0] if enabled_targets else ""
+            preferred_result = results.get(preferred, {})
+            preferred_state = state["nodes"].get(preferred, {})
+            recovery_rounds = config["probe"].get("recovery_success_threshold", 20)
+            preferred_recovered = (
+                config["mode"] == "failover"
+                and preferred
+                and current != preferred
+                and preferred_result.get("healthy")
+                and preferred_state.get("succ", 0) >= recovery_rounds
+            )
+            unavailable = not any(node["target"] == current and node["enabled"] for node in nodes_cfg)
+            failed = (
+                bool(current)
+                and not current_result.get("healthy")
+                and state["nodes"].get(current, {}).get("fail", 0) >= threshold
+            )
+            if preferred_recovered:
+                return switch_to(preferred, f"主节点连续健康 {recovery_rounds} 轮后回切")
             if unavailable or failed:
-                chosen = healthy[0][0] if config["mode"] == "failover" else max(healthy, key=lambda item: item[1])[0]
-                return switch_to(chosen, "当前节点已移除或连续探测失败")
+                candidates = list(healthy)
+                if config["mode"] == "failover" and not unavailable and current != preferred and not preferred_recovered:
+                    non_preferred = [item for item in candidates if item[0] != preferred]
+                    if non_preferred:
+                        candidates = non_preferred
+                if not candidates:
+                    log("没有可用健康节点，保持当前解析", "warn")
+                    return True
+                chosen = candidates[0][0] if config["mode"] == "failover" else max(candidates, key=lambda item: item[1])[0]
+                return switch_to(chosen, "当前节点移除或连续探测失败")
             if config["mode"] == "weighted":
                 # 未达失败阈值时不借时间片提前绕过故障保护。
                 if not current_result.get("healthy"):
@@ -1209,7 +1250,7 @@ def public_config() -> dict:
         return {
             "record_name": cf["record_name"], "record_type": cf["record_type"], "zone_id": cf["zone_id"],
             "api_token_masked": masked_token(), "has_token": bool(cf["api_token"]),
-            **{key: probe[key] for key in ("interval_seconds", "timeout_seconds", "fail_threshold", "decision_mode", "api_url", "record_ttl")},
+            **{key: probe[key] for key in ("interval_seconds", "timeout_seconds", "fail_threshold", "decision_mode", "api_url", "record_ttl", "disabled_probe_interval_seconds", "recovery_success_threshold")},
             "slice_seconds": config["scheduler"]["slice_seconds"], "mode": config["mode"],
             "dry_run": config["dry_run"], "auto_switch": config["auto_switch"],
             "auto_window": copy.deepcopy(config["auto_window"]), "cooldown_minutes": config["cooldown_minutes"],
@@ -1234,16 +1275,21 @@ def api_status():
                 "name": node["name"], "target": target, "port": node["port"], "weight": node["weight"], "enabled": node["enabled"],
                 "api": current_state.get("api", {}), "tcp": current_state.get("tcp", {}), "ip": current_state.get("ip"),
                 "healthy": current_state.get("healthy"), "fail": current_state.get("fail", 0),
+                "succ": current_state.get("succ", 0),
                 "last_check": current_state.get("last_check", ""), "current": is_current,
                 "sync": node_sync_status(target, current_state.get("healthy"), current_state.get("ip")),
-                "verdict": node_verdict(current_state.get("api", {}).get("status"), current_state.get("tcp", {}).get("status")),
+                "verdict": node_verdict(current_state.get("healthy")),
             })
         current = state["current"]
         if config["mode"] == "round_robin":
             count = sum(record["type"] == "A" for record in state["dns_records"])
             current = f"轮询 {count} 条 A 记录" if state["cf_loaded"] else ""
+        now = time.time()
         return jsonify({
             "mode": config["mode"], "current": current, "dry_run": config["dry_run"], "auto_switch": config["auto_switch"],
+            "in_window": in_auto_window(),
+            "cooldown_remaining": max(0, math.ceil(state["last_switch_ts"] + config["cooldown_minutes"] * 60 - now)),
+            "round_age": max(0, int(now - state["last_round_ts"])) if state["last_round_ts"] else None,
             "decision_mode": config["probe"]["decision_mode"], "interval": config["probe"]["interval_seconds"],
             "threshold": config["probe"]["fail_threshold"], "record_name": config["cloudflare"]["record_name"],
             "has_token": bool(config["cloudflare"]["api_token"]), "record_type": config["cloudflare"]["record_type"],
@@ -1309,7 +1355,7 @@ def api_set_config():
     for key in ("zone_id", "record_name", "record_type"):
         if key in data:
             cf[key] = data[key]
-    for key in ("interval_seconds", "timeout_seconds", "fail_threshold", "record_ttl", "decision_mode", "api_url"):
+    for key in ("interval_seconds", "timeout_seconds", "fail_threshold", "record_ttl", "decision_mode", "api_url", "disabled_probe_interval_seconds", "recovery_success_threshold"):
         if key in data:
             probe[key] = data[key]
     for key in ("mode", "auto_switch", "dry_run", "cooldown_minutes"):

@@ -7,7 +7,7 @@
   const MODE_LABEL = { failover: "主备切换", weighted: "按权重轮换", round_robin: "多 A 记录轮询" };
   const DECISION_LABEL = { smart: "TCP 优先", api_only: "仅国内 ICMP", tcp_only: "仅服务器 TCP" };
   const VIEWS = {
-    overview: ["运行总览", "关注解析去向与节点健康，让每一次切换都有依据。"],
+    overview: ["运行总览", "查看当前解析、可用节点和自动调度状态。"],
     nodes: ["节点管理", "管理探测目标、主备顺序与参与调度的节点。"],
     routing: ["调度策略", "配置健康探测与自动切换规则，修改后手动保存。"],
     "ping-api": ["国内 Ping API", "在国内服务器一键部署，使用原有接口检测国外节点。"],
@@ -196,6 +196,7 @@
         if (status.probing === true) state.pendingProbe.seen = true;
         if (status.last_round !== state.pendingProbe.baseline || (state.pendingProbe.seen && status.probing === false)) {
           state.pendingProbe = null;
+          announce(status.last_probe_error ? "探测未完成，请查看错误详情。" : status.cf_error ? "已取得探测结果，DNS 状态待确认。" : "已更新本轮探测结果。", status.last_probe_error || status.cf_error ? "warning" : "success");
         } else if (Date.now() - state.pendingProbe.at > 15000 && status.probing === false) {
           state.pendingProbe = null;
           announce("探测请求已受理；尚未看到新的完成时间，请以最近探测记录为准。", "warning");
@@ -251,7 +252,8 @@
     else if (status.nodes.length && !status.last_round) value = "尚无已完成的探测。节点保持未探测状态，可手动执行一次探测。";
     else {
       const limit = Math.max(90000, (Number(status.interval || 60) * 2 + Number(state.config?.timeout_seconds || 10) * Math.max(status.nodes.length, 1) * 2 + 15) * 1000);
-      if (status.last_round && Date.now() - state.roundObservedAt > limit) {
+      const age = status.round_age == null ? Date.now() - state.roundObservedAt : status.round_age * 1000 + Date.now() - state.lastSuccessAt;
+      if (status.last_round && age > limit) {
         value = "最近探测时间长时间未更新，当前健康判定可能已过期。请检查日志或手动探测。";
         level = "warning";
       }
@@ -296,6 +298,8 @@
       form.querySelectorAll('input[name="mode"]').forEach((input) => { input.checked = input.value === config.mode; });
     } else if (form.id === "probeForm") {
       value("cfgInterval", config.interval_seconds); value("cfgTimeout", config.timeout_seconds);
+      value("cfgRecovery", config.recovery_success_threshold ?? 20);
+      value("cfgDisabledInterval", config.disabled_probe_interval_seconds ?? 300);
       value("cfgThreshold", config.fail_threshold); value("cfgDecision", config.decision_mode); value("cfgApiUrl", config.api_url);
     } else if (form.id === "autoForm") {
       $("autoWindowEnabled").checked = config.auto_window?.enabled === true;
@@ -314,6 +318,7 @@
     return node.healthy === true ? ["正常", "success"] : ["异常", "danger"];
   }
   function probeValue(probe) {
+    if (probe?.status === "skipped") return ["已跳过", "neutral"];
     if (!probe || !probe.status || !["ok", "fail", "unknown"].includes(probe.status)) return ["未探测", "neutral"];
     if (probe.status === "fail") return ["失败", "danger"];
     if (probe.status === "unknown") return ["未确认", "warning"];
@@ -339,25 +344,52 @@
       const levels = { "已同步": "success", "待同步": "warning", "待摘除": "warning", "保留外部记录": "warning", "模拟（未写 DNS）": "accent", "已禁用（仍有记录）": "warning" };
       return [value, levels[value] || "neutral"];
     }
-    if (node.current === true && status.cf_loaded !== false) return ["当前解析", "accent"];
+    if (node.current === true && status.cf_loaded !== false) return [status.cf_stale ? "上次解析" : "当前解析", "accent"];
+    if (status.mode === "failover" && status.nodes.find(n => n.enabled) === node) return ["主节点", "neutral"];
+    if (status.mode === "weighted" && node.enabled) return ["参与轮换", "neutral"];
     return [node.enabled === false ? "不参与自动" : "备用节点", "neutral"];
+  }
+  function renderRoute(s, active, healthyCount) {
+    const primary = active[0], current = s.nodes.find(n => n.current);
+    const recovery = s.config.recovery_success_threshold ?? 20;
+    const progress = $("routeProgress"); progress.hidden = true;
+    let title = MODE_LABEL[s.mode], detail = "", level = "neutral";
+    if (!active.length) { title = "没有参与调度的节点"; detail = "请在节点管理中启用节点。"; level = "warning"; }
+    else if (!s.cf_loaded || s.cf_stale || s.cf_error) { title = "解析待确认"; detail = "请检查 Cloudflare 连接和最近读取时间。"; level = "warning"; }
+    else if (!healthyCount) { title = "暂无已确认健康的候选节点"; detail = "保留当前解析，等待探测恢复。"; level = "warning"; }
+    else if (s.mode === "round_robin") { detail = `${healthyCount} 个健康节点 · ${s.unmanaged_records?.length || 0} 条外部记录保留`; }
+    else if (!current || current.enabled === false) { title = "当前解析不在启用列表"; detail = "允许调度时将重新选择健康节点。"; level = "warning"; }
+    else if (current.healthy === false) { title = `当前节点连续失败 ${current.fail} 轮`; detail = current.fail >= s.threshold ? "已达到切换阈值，请核对调度状态。" : `切换阈值为 ${s.threshold} 轮，等待复测。`; level = "warning"; }
+    else if (!hasProbe(current)) { title = "当前解析待探测"; detail = "等待节点返回结果。"; }
+    else if (s.mode === "failover") {
+      title = `${current === primary ? "主节点" : "备用节点"} · ${current.name || current.target}`;
+      if (current === primary) { detail = `健康备用 ${healthyCount - 1} 个　·　连续失败 ${s.threshold} 轮切换　·　连续健康 ${recovery} 轮回切`; level = healthyCount > 1 ? "success" : "warning"; }
+      else {
+        const count = Math.min(primary.succ || 0, recovery);
+        detail = `主节点 ${primary.name || primary.target} 连续健康 ${count} / ${recovery} 轮${count >= recovery ? "，已达到回切阈值" : ""}`;
+        progress.max = recovery; progress.value = count; progress.hidden = false;
+      }
+    } else detail = `当前权重 ${current.weight}　·　每个时间片 ${s.config.slice_seconds} 秒`;
+    text("routeTitle", title); text("routeDetail", detail); tone($("routeStrip"), level); $("routeStrip").hidden = false;
   }
   function renderStatus() {
     const s = state.status, c = state.config, nodes = s.nodes;
-    const checked = nodes.filter(hasProbe);
+    const active = nodes.filter(n => n.enabled !== false), checked = active.filter(hasProbe);
     const healthyCount = checked.filter((node) => node.healthy === true).length;
     const abnormalCount = checked.filter((node) => node.healthy === false).length;
     text("headerDomain", s.record_name || "尚未配置主域名");
     text("curTarget", s.current || (s.cf_loaded === false ? "尚未读取解析" : "暂无解析目标"));
     text("currentContext", s.cf_loaded === true ? (s.cf_stale ? "上次读取的解析 · 信息待更新" : `Cloudflare 已读取 · ${s.record_type || "DNS"} 记录`) : "尚未确认 Cloudflare 的实际解析");
     const healthElement = $("healthSummary");
-    healthElement.replaceChildren(document.createTextNode(checked.length ? String(healthyCount) : "—"), make("span", "metric-unit", ` / ${nodes.length}`));
-    tone(healthElement, !checked.length ? "neutral" : abnormalCount ? "warning" : "success");
-    text("healthContext", !nodes.length ? "暂无节点，请先添加探测目标" : !checked.length ? "全部节点尚未完成探测" : `${abnormalCount} 个异常${nodes.length > checked.length ? ` · ${nodes.length - checked.length} 个未探测` : " · 已探测全部节点"}`);
-    text("autoState", s.auto_switch === true ? "已开启" : "已暂停");
-    tone($("autoState"), s.auto_switch === true ? "success" : "warning");
+    healthElement.replaceChildren(document.createTextNode(checked.length ? String(healthyCount) : "—"), make("span", "metric-unit", ` / ${active.length}`));
+    tone(healthElement, !checked.length ? "neutral" : healthyCount < active.length ? "warning" : "success");
+    text("healthContext", !nodes.length ? "暂无节点，请先添加探测目标" : `${abnormalCount} 异常 · ${active.length - checked.length} 待测 · ${nodes.length - active.length} 停用`);
+    renderRoute(s, active, healthyCount);
+    const gate = !s.auto_switch ? "已暂停" : s.in_window === false ? "时段外" : s.cooldown_remaining > 0 ? "冷却中" : s.dry_run ? "演练中" : "已开启";
+    text("autoState", gate);
+    tone($("autoState"), gate === "已开启" ? "success" : "warning");
     $("autoSwitch").setAttribute("aria-checked", String(s.auto_switch === true));
-    text("autoContext", s.auto_switch !== true ? "仅监测健康，不自动更改解析" : s.dry_run === true ? "演练中 · 不写入 DNS 变更" : c.auto_window?.enabled ? `生效时间 ${c.auto_window.start} — ${c.auto_window.end}` : "按当前规则自动调度");
+    text("autoContext", !s.auto_switch ? "仅监测健康，不自动更改解析" : gate === "冷却中" ? `剩余约 ${s.cooldown_remaining} 秒` : c.auto_window?.enabled ? `生效时间 ${c.auto_window.start} — ${c.auto_window.end}` : s.dry_run ? "不写入 DNS 变更" : "全天允许自动调度");
     text("lastRound", s.last_round ? String(s.last_round).slice(11) || s.last_round : "尚未探测");
     text("roundContext", s.probing === true || state.pendingProbe ? "正在执行新一轮探测…" : s.last_round ? `${String(s.last_round).slice(0, 10)} · 服务器时间` : "等待首轮探测完成");
     $("dryBadge").hidden = s.dry_run !== true;
@@ -373,7 +405,7 @@
     renderCfSummary(); renderExtraNotices();
     renderNodes($("overviewNodeBody"), nodes, overviewRows, makeOverviewRow, updateOverviewRow, 4);
     renderNodes($("nodeBody"), nodes, managementRows, makeManagementRow, updateManagementRow, 5);
-    renderLogs(); renderFreshness();
+    filterNodes(); renderLogs(); renderFreshness();
   }
   function renderCfSummary() {
     const s = state.status;
@@ -446,6 +478,7 @@
   }
   function updateOverviewRow(row, node) {
     const r = row._refs, s = state.status;
+    row.classList.toggle("is-current", node.current === true && s.cf_loaded && !s.cf_stale);
     text(r.name, node.name || node.target); text(r.target, node.target);
     const [value, level] = health(node); text(r.verdict, value); tone(r.verdict, level);
     updateProbeLine(r.apiLine, node.api, "ICMP"); updateProbeLine(r.tcpLine, node.tcp, "TCP");
@@ -487,7 +520,7 @@
     const [sync] = nodeSync(node, s);
     text(r.note, `${s.mode === "round_robin" || node.current ? `${sync} · ` : ""}${node.last_check || "尚未完成探测"}${Number(node.fail) > 0 ? ` · 连续失败 ${node.fail} 次` : ""}`);
     const errors = [];
-    if (node.api?.error) errors.push(`国内探测${node.api.status === "fail" ? "失败" : "未确认"}：${node.api.error}`);
+    if (node.api?.error && node.api.status !== "skipped") errors.push(`国内探测${node.api.status === "fail" ? "失败" : "未确认"}：${node.api.error}`);
     if (node.tcp?.error) errors.push(`TCP 探测${node.tcp.status === "fail" ? "失败" : "未确认"}：${node.tcp.error}`);
     text(r.errors, errors.join("\n")); r.details.hidden = !errors.length;
     text(r.enabled, node.enabled === false ? "已停用" : "参与中"); r.enabled.setAttribute("aria-pressed", String(node.enabled !== false));
@@ -504,6 +537,26 @@
     setUnavailable(r.up, index === 0); setUnavailable(r.down, index === s.nodes.length - 1);
   }
 
+  function filterNodes() {
+    if (!state.status) return;
+    const query = $("nodeSearch").value.trim().toLowerCase(), filter = $("nodeFilter").value;
+    const limited = !!query || filter !== "all";
+    let matched = 0;
+    state.status.nodes.forEach((n, i) => {
+      const row = managementRows.get(n.target);
+      const include = { all: true, current: n.current, issue: !hasProbe(n) || !n.healthy, enabled: n.enabled, disabled: !n.enabled }[filter];
+      row.hidden = !include || ![n.name, n.target, n.ip].some(v => String(v || "").toLowerCase().includes(query));
+      if (!row.hidden) matched++;
+      setUnavailable(row._refs.up, limited || i === 0);
+      setUnavailable(row._refs.down, limited || i === state.status.nodes.length - 1);
+    });
+    $("clearFilter").hidden = !limited;
+    text("nodeMatches", limited ? `${matched ? `匹配 ${matched} 个节点` : "没有匹配节点"} · 清空筛选后可排序` : `共 ${matched} 个节点`);
+    syncInteractivity();
+  }
+  $("nodeSearch").addEventListener("input", filterNodes);
+  $("nodeFilter").addEventListener("change", filterNodes);
+  $("clearFilter").addEventListener("click", () => { $("nodeSearch").value = ""; $("nodeFilter").value = "all"; filterNodes(); $("nodeSearch").focus(); });
   function makeLog(log) {
     const level = log.level === "error" ? "danger" : log.level === "warn" || log.level === "warning" ? "warning" : "neutral";
     const labels = { error: "错误", warn: "警告", warning: "警告", info: "信息", debug: "调试" };
@@ -616,7 +669,7 @@
     message("nodeMsg", ""); $("nodeDialog").showModal(); $("nodeName").focus(); syncInteractivity();
   }
   async function switchNode(node, trigger) {
-    const disabledNote = node.enabled === false ? "该节点目前不参与自动调度；本次仍会执行手动切换。\n" : "";
+    const disabledNote = node.enabled === false ? "该节点已停用，自动调度可能在下一轮切走。\n" : state.status.auto_switch && state.status.mode === "failover" && node !== state.status.nodes.find(n => n.enabled) ? "主节点达到恢复阈值后可能自动回切。如需保持手动选择，请先暂停自动切换。\n" : "";
     const healthNote = node.healthy !== true || !hasProbe(node) ? "该节点尚未确认健康，请留意切换风险。\n" : "";
     const dry = state.status.dry_run === true;
     if (!await confirmAction(dry ? "模拟切换解析？" : "手动切换解析？", `${disabledNote}${healthNote}${dry ? "演练将模拟切换，不会写入 Cloudflare。" : "将向 Cloudflare 提交主域名解析变更，实际生效时间受 DNS 缓存影响。"}\n目标：${node.name || node.target}（${node.target}）`, dry ? "确认演练" : "确认切换")) return;
@@ -680,7 +733,9 @@
     try { const parsed = new URL(url); valid = ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password && url.includes("{target}"); } catch { valid = false; }
     input.setCustomValidity(valid ? "" : "请填写有效的 HTTP / HTTPS 地址，并包含 {target} 占位符，地址中不能包含登录凭据。");
     if (!event.currentTarget.reportValidity()) return;
-    await saveSettings("probeForm", { interval_seconds: number("cfgInterval"), timeout_seconds: number("cfgTimeout"), fail_threshold: number("cfgThreshold"), decision_mode: $("cfgDecision").value, api_url: url }, "cfgMsg", formTrigger(event));
+    await saveSettings("probeForm", { interval_seconds: number("cfgInterval"), timeout_seconds: number("cfgTimeout"), fail_threshold: number("cfgThreshold"),
+      recovery_success_threshold: number("cfgRecovery"), disabled_probe_interval_seconds: number("cfgDisabledInterval"),
+      decision_mode: $("cfgDecision").value, api_url: url }, "cfgMsg", formTrigger(event));
   });
   $("autoForm").addEventListener("submit", async (event) => {
     event.preventDefault(); if (!event.currentTarget.reportValidity()) return;

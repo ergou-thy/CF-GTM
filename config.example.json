@@ -9,6 +9,8 @@
     "interval_seconds": 60,
     "timeout_seconds": 10,
     "fail_threshold": 2,
+    "recovery_success_threshold": 20,
+    "disabled_probe_interval_seconds": 300,
     "decision_mode": "api_only",
     "api_url": "https://v2.xxapi.cn/api/ping?url={target}",
     "record_ttl": 60
