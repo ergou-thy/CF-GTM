@@ -20,7 +20,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_CONFIG = "/etc/cf-gtm-ping-api/config.json"
 MAX_REQUEST_BYTES = 12288
 MAX_LINE_BYTES = 4096
@@ -201,25 +201,32 @@ def parse_ping_result(returncode, stdout, stderr):
         return unknown
 
 
-def probe(target, ping_path, runner=None, resolver=None):
-    """外部进程禁用 shell、固定参数和语言环境、设置独立硬超时。"""
+def probe_detail(target, ping_path, runner=None, resolver=None):
+    """外部进程禁用 shell、固定参数和语言环境、设置独立硬超时，同时返回解析后的公网 IP。"""
     if runner is None:
         runner = subprocess.run
+    address = None
     try:
         deadline = time.monotonic() + PING_TIMEOUT
         address = resolve_public_target(target, resolver)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return -1, None
+            return -1, None, address
         result = runner(
             [ping_path, "-n", "-q", "-c", "2", "-W", "1", address],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=remaining, check=False, shell=False,
             encoding="ascii", errors="replace",
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"})
-        return parse_ping_result(result.returncode, result.stdout, result.stderr)
+        code, delay = parse_ping_result(result.returncode, result.stdout, result.stderr)
+        return code, delay, address
     except (TargetError, OSError, subprocess.SubprocessError, ValueError, TypeError):
-        return -1, None
+        return -1, None, address
+
+
+def probe(target, ping_path, runner=None, resolver=None):
+    code, delay, _ = probe_detail(target, ping_path, runner=runner, resolver=resolver)
+    return code, delay
 
 
 class Config:
@@ -231,7 +238,7 @@ class Config:
         if set(values) - allowed_keys:
             raise ConfigError()
         token = values.get("token", "")
-        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+        if not isinstance(token, str) or (token != "" and not TOKEN_RE.fullmatch(token)):
             raise ConfigError()
         self.token = token.encode("ascii")
         self.bind = values.get("bind", "0.0.0.0")
@@ -266,8 +273,8 @@ class Config:
             raise ConfigError()
 
     def authorized(self, supplied_token, source):
-        # 无论白名单是否存在，都先以恒定时间比较 token；白名单不信任代理头。
-        matches = hmac.compare_digest(supplied_token.encode("utf-8"), self.token)
+        # 未配置 token 时为免密钥模式；配置了 token 时以恒定时间比对；白名单不信任代理头。
+        matches = (not self.token) or hmac.compare_digest(supplied_token.encode("utf-8"), self.token)
         try:
             address = ipaddress.ip_address(source)
             if address.version == 6 and address.ipv4_mapped:
@@ -412,7 +419,7 @@ class PingHandler(BaseHTTPRequestHandler):
             if parsed.path == "/health" and not parsed.query:
                 self.respond(200, {"status": "ok"})
                 return
-            if parsed.path != "/ping":
+            if parsed.path not in ("/ping", "/api/ping"):
                 self.send_error(404)
                 return
             query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
@@ -431,9 +438,17 @@ class PingHandler(BaseHTTPRequestHandler):
         except (ValueError, TargetError, UnicodeError):
             self.send_error(400)
             return
-        code, delay = probe(target, self.server.config.ping_path)
-        messages = {200: "成功", -2: "完整探测无回包", -1: "探测结果未知"}
-        data = {"server": self.server.config.server_name}
+        code, delay, ip_addr = probe_detail(target, self.server.config.ping_path)
+        messages = {
+            200: "数据请求成功",
+            -2: "国内探测无回包（目标不可达或已被墙）",
+            -1: "探测异常（结果未知）",
+        }
+        data = {
+            "ip": ip_addr or "",
+            "server": self.server.config.server_name,
+            "url": target,
+        }
         if delay is not None:
             data["time"] = delay
         self.respond(200, {"code": code, "msg": messages[code], "data": data})
