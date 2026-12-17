@@ -40,7 +40,26 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 STATE_PATH = os.path.join(BASE_DIR, "state.json")
 CF_API = "https://api.cloudflare.com/client/v4"
-VERSION = "20261214-gtm5"
+VERSION = "20261217-gtm9"
+HISTORY_LIMIT = 36
+
+
+def _sanitize_history(items) -> list:
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items[-HISTORY_LIMIT:]:
+        if not isinstance(item, dict):
+            continue
+        t = str(item.get("t", ""))[:16]
+        ok = bool(item.get("ok"))
+        a = item.get("a")
+        c = item.get("c")
+        a_val = int(a) if isinstance(a, (int, float)) and not isinstance(a, bool) and a >= 0 else None
+        c_val = int(c) if isinstance(c, (int, float)) and not isinstance(c, bool) and c >= 0 else None
+        ts_val = int(item.get("ts")) if isinstance(item.get("ts"), (int, float)) and not isinstance(item.get("ts"), bool) else 0
+        out.append({"t": t, "ts": ts_val, "ok": ok, "a": a_val, "c": c_val})
+    return out
 
 DEFAULT_CONFIG = {
     "cloudflare": {"api_token": "", "zone_id": "", "record_name": "main.example.com", "record_type": "CNAME"},
@@ -437,6 +456,7 @@ def load_config() -> None:
                                     "last_check": "", "pending_refresh": True,
                                     "previous_check": str(previous.get("last_check", ""))[:32],
                                     "previous_healthy": previous.get("healthy") if isinstance(previous.get("healthy"), bool) else None,
+                                    "history": _sanitize_history(previous.get("history")),
                                 }
                                 # 历史地址仅用于关联已从 CF 读取的记录、等待失败阈值，不能用于新建。
                                 try:
@@ -471,19 +491,42 @@ def cf_headers() -> dict:
     return {"Authorization": f"Bearer {config['cloudflare'].get('api_token', '')}", "Content-Type": "application/json"}
 
 
+_cf_session = requests.Session()
+_cf_adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=8)
+_cf_session.mount("https://", _cf_adapter)
+_cf_session.mount("http://", _cf_adapter)
+
+
 def cf_request(method, suffix="", **kwargs):
     cf = config["cloudflare"]
     if not cf.get("api_token") or not cf.get("zone_id"):
         raise RuntimeError("未配置 api_token / zone_id")
-    try:
-        response = requests.request(method, f"{CF_API}/zones/{cf['zone_id']}/dns_records{suffix}",
-                                    headers=cf_headers(), timeout=15, **kwargs)
-        response.raise_for_status()
-        body = response.json()
-    except requests.RequestException as error:
-        raise RuntimeError(f"Cloudflare 请求失败（{type(error).__name__}）") from None
-    except (ValueError, TypeError):
-        raise RuntimeError("Cloudflare 返回了无效 JSON") from None
+    url = f"{CF_API}/zones/{cf['zone_id']}/dns_records{suffix}"
+    is_get = str(method).upper() == "GET"
+    max_attempts = 3 if is_get else 2
+    for attempt in range(max_attempts):
+        try:
+            response = _cf_session.request(method, url, headers=cf_headers(), timeout=15, **kwargs)
+            if is_get and response.status_code in (429, 500, 502, 503, 504) and attempt < max_attempts - 1:
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            body = response.json()
+            break
+        except (requests.ConnectTimeout, requests.ConnectionError) as error:
+            if attempt < max_attempts - 1 and (is_get or isinstance(error, requests.ConnectTimeout)):
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Cloudflare 请求失败（{type(error).__name__}）") from None
+        except requests.ReadTimeout as error:
+            if is_get and attempt < max_attempts - 1:
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            raise RuntimeError(f"Cloudflare 请求失败（{type(error).__name__}）") from None
+        except requests.RequestException as error:
+            raise RuntimeError(f"Cloudflare 请求失败（{type(error).__name__}）") from None
+        except (ValueError, TypeError):
+            raise RuntimeError("Cloudflare 返回了无效 JSON") from None
     if not isinstance(body, dict) or body.get("success") is not True:
         errors = body.get("errors", []) if isinstance(body, dict) else []
         details = "; ".join(str(item.get("message", "请求失败")) for item in errors[:3] if isinstance(item, dict)) if isinstance(errors, list) else ""
@@ -1009,12 +1052,24 @@ def probe_round(_acquired=False) -> bool:
                     failures = 0 if result["healthy"] else previous.get("fail", 0) + 1
                     effective = result["healthy"] or (previous.get("effective_healthy", previous.get("healthy", False)) and failures < threshold)
                     result["effective_healthy"] = effective
+                    check_str = now_str()
+                    prev_hist = previous.get("history") if isinstance(previous.get("history"), list) else []
+                    api_lat = result["api"].get("latency") if result["api"].get("status") == "ok" else None
+                    tcp_lat = result["tcp"].get("latency") if result["tcp"].get("status") == "ok" else None
+                    hist_entry = {
+                        "t": check_str[11:19],
+                        "ts": int(probe_ts),
+                        "ok": bool(result["healthy"]),
+                        "a": int(api_lat) if isinstance(api_lat, (int, float)) else None,
+                        "c": int(tcp_lat) if isinstance(tcp_lat, (int, float)) else None,
+                    }
                     state["nodes"][target] = {
                         **result, "fail": failures, "succ": previous.get("succ", 0) + 1 if result["healthy"] else 0,
                         "last_ip": (result.get("ip") if result["healthy"] and result.get("ip")
                                     else previous.get("last_ip") or previous.get("ip") or result.get("ip")),
-                        "last_check": now_str(), "last_probe_ts": probe_ts,
+                        "last_check": check_str, "last_probe_ts": probe_ts,
                         "icmp_ever_ok": previous.get("icmp_ever_ok", False) or result["api"].get("status") == "ok",
+                        "history": (prev_hist[-(HISTORY_LIMIT - 1):] + [hist_entry]),
                     }
                 state["last_round"] = now_str()
                 state["last_round_ts"] = probe_ts
@@ -1279,6 +1334,9 @@ def api_status():
                 "last_check": current_state.get("last_check", ""), "current": is_current,
                 "sync": node_sync_status(target, current_state.get("healthy"), current_state.get("ip")),
                 "verdict": node_verdict(current_state.get("healthy")),
+                "history": list(current_state.get("history") or [])[-HISTORY_LIMIT:],
+                "uptime_pct": (round(sum(1 for h in current_state["history"] if h.get("ok")) * 100.0 / len(current_state["history"]), 1)
+                               if isinstance(current_state.get("history"), list) and current_state["history"] else None),
             })
         current = state["current"]
         if config["mode"] == "round_robin":

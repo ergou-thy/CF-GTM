@@ -14,7 +14,7 @@ INSTALL_MARKER='/opt/cf-gtm-ping-api/.managed-by-installer'
 CONFIG_MARKER='/etc/cf-gtm-ping-api/.managed-by-installer'
 LOCK_DIR='/run/lock/cf-gtm-ping-api.install.lock'
 # 发布时由真实源码计算并固定；修改源码后必须同步此摘要。
-SOURCE_SHA256='88a69d611746a79ac62094849ad61a58572d68affbcf2ce37181aadebc215c46'
+SOURCE_SHA256='fa771da4d6e5e36f62d312f2ecd68ed1db18bdd99a854d8876dde4d318860fc9'
 SOURCE_OVERRIDE=''
 UNINSTALL=0
 ASSUME_YES=0
@@ -44,7 +44,7 @@ usage() {
 升级保留旧 token 和配置；显式设置的环境变量才覆盖对应项。
 
 环境变量：
-  GTM_API_TOKEN        32～256 位 A-Z/a-z/0-9/_/-；未设置时保留旧值或随机生成
+  GTM_API_TOKEN        可选；留空或不设即为免 Token 模式（如需启用请填 32～256 位密钥）
   GTM_ALLOWED_CLIENTS  允许的真实来源 IP/CIDR，逗号分隔；空字符串清空白名单
   GTM_PUBLIC_HOST      公网域名或 IP，仅用于生成可回填的完整 URL（不含协议或端口）
   GTM_API_PORT         监听端口，默认 8788
@@ -253,7 +253,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_CONFIG = "/etc/cf-gtm-ping-api/config.json"
 MAX_REQUEST_BYTES = 12288
 MAX_LINE_BYTES = 4096
@@ -434,25 +434,32 @@ def parse_ping_result(returncode, stdout, stderr):
         return unknown
 
 
-def probe(target, ping_path, runner=None, resolver=None):
-    """外部进程禁用 shell、固定参数和语言环境、设置独立硬超时。"""
+def probe_detail(target, ping_path, runner=None, resolver=None):
+    """外部进程禁用 shell、固定参数和语言环境、设置独立硬超时，同时返回解析后的公网 IP。"""
     if runner is None:
         runner = subprocess.run
+    address = None
     try:
         deadline = time.monotonic() + PING_TIMEOUT
         address = resolve_public_target(target, resolver)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return -1, None
+            return -1, None, address
         result = runner(
             [ping_path, "-n", "-q", "-c", "2", "-W", "1", address],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=remaining, check=False, shell=False,
             encoding="ascii", errors="replace",
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"})
-        return parse_ping_result(result.returncode, result.stdout, result.stderr)
+        code, delay = parse_ping_result(result.returncode, result.stdout, result.stderr)
+        return code, delay, address
     except (TargetError, OSError, subprocess.SubprocessError, ValueError, TypeError):
-        return -1, None
+        return -1, None, address
+
+
+def probe(target, ping_path, runner=None, resolver=None):
+    code, delay, _ = probe_detail(target, ping_path, runner=runner, resolver=resolver)
+    return code, delay
 
 
 class Config:
@@ -464,7 +471,7 @@ class Config:
         if set(values) - allowed_keys:
             raise ConfigError()
         token = values.get("token", "")
-        if not isinstance(token, str) or not TOKEN_RE.fullmatch(token):
+        if not isinstance(token, str) or (token != "" and not TOKEN_RE.fullmatch(token)):
             raise ConfigError()
         self.token = token.encode("ascii")
         self.bind = values.get("bind", "0.0.0.0")
@@ -499,8 +506,8 @@ class Config:
             raise ConfigError()
 
     def authorized(self, supplied_token, source):
-        # 无论白名单是否存在，都先以恒定时间比较 token；白名单不信任代理头。
-        matches = hmac.compare_digest(supplied_token.encode("utf-8"), self.token)
+        # 未配置 token 时为免密钥模式；配置了 token 时以恒定时间比对；白名单不信任代理头。
+        matches = (not self.token) or hmac.compare_digest(supplied_token.encode("utf-8"), self.token)
         try:
             address = ipaddress.ip_address(source)
             if address.version == 6 and address.ipv4_mapped:
@@ -645,7 +652,7 @@ class PingHandler(BaseHTTPRequestHandler):
             if parsed.path == "/health" and not parsed.query:
                 self.respond(200, {"status": "ok"})
                 return
-            if parsed.path != "/ping":
+            if parsed.path not in ("/ping", "/api/ping"):
                 self.send_error(404)
                 return
             query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
@@ -664,9 +671,17 @@ class PingHandler(BaseHTTPRequestHandler):
         except (ValueError, TargetError, UnicodeError):
             self.send_error(400)
             return
-        code, delay = probe(target, self.server.config.ping_path)
-        messages = {200: "成功", -2: "完整探测无回包", -1: "探测结果未知"}
-        data = {"server": self.server.config.server_name}
+        code, delay, ip_addr = probe_detail(target, self.server.config.ping_path)
+        messages = {
+            200: "数据请求成功",
+            -2: "国内探测无回包（目标不可达或已被墙）",
+            -1: "探测异常（结果未知）",
+        }
+        data = {
+            "ip": ip_addr or "",
+            "server": self.server.config.server_name,
+            "url": target,
+        }
         if delay is not None:
             data["time"] = delay
         self.respond(200, {"code": code, "msg": messages[code], "data": data})
@@ -793,12 +808,14 @@ try:
         api.load_config(old_path)
         with open(old_path, encoding='utf-8') as handle:
             values = json.load(handle)
+        if 'GTM_API_TOKEN' in os.environ:
+            values['token'] = os.environ['GTM_API_TOKEN']
+        else:
+            values['token'] = ''
     else:
-        values = {'token': secrets.token_urlsafe(32), 'port': 8788,
+        values = {'token': os.environ.get('GTM_API_TOKEN', ''), 'port': 8788,
                   'bind': '0.0.0.0', 'allowed_clients': [],
-                  'server_name': '国内 Ping 节点', 'max_workers': 8}
-    if 'GTM_API_TOKEN' in os.environ:
-        values['token'] = os.environ['GTM_API_TOKEN']
+                  'server_name': '国内自建 Ping 节点', 'max_workers': 8}
     if 'GTM_API_PORT' in os.environ:
         port = os.environ['GTM_API_PORT']
         if not re.fullmatch(r'[0-9]{1,5}', port):
@@ -973,9 +990,14 @@ with open(sys.argv[1], encoding='utf-8') as handle:
 host = config['public_host']
 if ':' in host:
     host = '[' + host + ']'
-print('可直接回填到旧控制台的 URL（请保密）：')
-print('http://{}:{}/ping?host={{target}}&token={}'.format(host, config['port'], config['token']))
-print('兼容旧参数名：把 host={target} 换成 url={target} 即可。')
-print('请自行确认公网域名/IP、防火墙和安全组；安装器不会修改它们。')
-print('当前为 HTTP；跨公网传递 token 时应使用受信任 HTTPS 反向代理。')
+tok = config.get('token') or ''
+if tok:
+    print('可直接填入控制台“国内探测接口”的 URL（含密钥，请保密）：')
+    print('http://{}:{}/ping?host={{target}}&token={}'.format(host, config['port'], tok))
+else:
+    print('可直接填入控制台“国内探测接口”的免 Token URL：')
+    print('http://{}:{}/ping?host={{target}}'.format(host, config['port']))
+    print('（同时兼容原版格式：http://{}:{}/api/ping?url={{target}}）'.format(host, config['port']))
+print('提示：请务必在云厂商安全组与本机防火墙放行 TCP {} 端口（建议仅放行主控服务器 IP）。'.format(config['port']))
+print('本机自检：curl -sS "http://127.0.0.1:{}/ping?host=1.1.1.1"'.format(config['port']))
 PY
