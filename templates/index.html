@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="csrf-token" content="{{ csrf_token }}"><meta name="color-scheme" content="light"><meta name="theme-color" content="#fbf9f6">
+<meta name="csrf-token" content="{{ csrf_token }}"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#fbf9f6">
 <title>桃花源 · GTM 管理控制台</title>
 <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}?v={{ asset_version }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}?v={{ asset_version }}">
@@ -11,7 +11,8 @@
 <body>
 <a class="skip-link" href="#mainContent">跳到主要内容</a>
 <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-<symbol id="i-flower" viewBox="0 0 32 32"><path d="M16 15C4 13 6 1 13 5c3 1 3 6 3 10Zm1 0C14 3 26 1 26 9c0 3-5 5-9 6Zm1 2C28 9 34 20 27 23c-3 1-7-2-9-6Zm-2 1c10 8 1 17-4 11-2-3 0-7 4-11Zm-2-1C9 29-2 23 3 17c2-3 7-2 11 0Z"/><circle cx="16" cy="16" r="2"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
 <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
 <symbol id="i-nodes" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01M12 6.5h5M12 17.5h5"/></symbol>
 <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M5 3v4m0 6v8M12 3v10m0 6v2M19 3v2m0 6v10"/><circle cx="5" cy="10" r="3"/><circle cx="12" cy="16" r="3"/><circle cx="19" cy="8" r="3"/></symbol>
@@ -27,7 +28,7 @@
 <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
 </svg>
 <aside class="sidebar" aria-label="控制台侧栏">
-<a class="brand" href="#overview" aria-label="桃花源 GTM 总览"><span class="brand-mark"><svg aria-hidden="true"><use href="#i-flower"/></svg></span><span><strong>桃花源</strong><span class="brand-caption">GTM 管理控制台</span></span></a>
+<a class="brand" href="#overview" aria-label="桃花源 GTM 总览"><span class="brand-mark"><svg class="flower-svg" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="peachPetal" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e97da1"/><stop offset="100%" stop-color="#9e3a5f"/></linearGradient></defs><g fill="url(#peachPetal)"><path d="M20 19.2C16.5 16.7 14.4 12.1 15.9 8.1 16.8 5.8 18.6 5.4 20 7 21.4 5.4 23.2 5.8 24.1 8.1 25.6 12.1 23.5 16.7 20 19.2Z"/><path d="M20 19.2C16.5 16.7 14.4 12.1 15.9 8.1 16.8 5.8 18.6 5.4 20 7 21.4 5.4 23.2 5.8 24.1 8.1 25.6 12.1 23.5 16.7 20 19.2Z" transform="rotate(72 20 20)"/><path d="M20 19.2C16.5 16.7 14.4 12.1 15.9 8.1 16.8 5.8 18.6 5.4 20 7 21.4 5.4 23.2 5.8 24.1 8.1 25.6 12.1 23.5 16.7 20 19.2Z" transform="rotate(144 20 20)"/><path d="M20 19.2C16.5 16.7 14.4 12.1 15.9 8.1 16.8 5.8 18.6 5.4 20 7 21.4 5.4 23.2 5.8 24.1 8.1 25.6 12.1 23.5 16.7 20 19.2Z" transform="rotate(216 20 20)"/><path d="M20 19.2C16.5 16.7 14.4 12.1 15.9 8.1 16.8 5.8 18.6 5.4 20 7 21.4 5.4 23.2 5.8 24.1 8.1 25.6 12.1 23.5 16.7 20 19.2Z" transform="rotate(288 20 20)"/></g><g stroke="#fff4f8" stroke-width="1" stroke-linecap="round" opacity=".9"><line x1="20" y1="20" x2="20" y2="14.5" transform="rotate(36 20 20)"/><line x1="20" y1="20" x2="20" y2="14.5" transform="rotate(108 20 20)"/><line x1="20" y1="20" x2="20" y2="14.5" transform="rotate(180 20 20)"/><line x1="20" y1="20" x2="20" y2="14.5" transform="rotate(252 20 20)"/><line x1="20" y1="20" x2="20" y2="14.5" transform="rotate(324 20 20)"/></g><g fill="#ffe8a3"><circle cx="20" cy="14" r="1.05" transform="rotate(36 20 20)"/><circle cx="20" cy="14" r="1.05" transform="rotate(108 20 20)"/><circle cx="20" cy="14" r="1.05" transform="rotate(180 20 20)"/><circle cx="20" cy="14" r="1.05" transform="rotate(252 20 20)"/><circle cx="20" cy="14" r="1.05" transform="rotate(324 20 20)"/></g><circle cx="20" cy="20" r="2.3" fill="#fff8fa" stroke="#9e3a5f" stroke-width=".9"/></svg></span><span><strong>桃花源</strong><span class="brand-caption">GTM 管理控制台</span></span></a>
 <p class="nav-caption">工作空间</p>
 <nav class="primary-nav" aria-label="主要导航">
 <a class="nav-link active" href="#overview" data-nav="overview" aria-current="page"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>运行总览</span></a>
@@ -41,7 +42,7 @@
 <div class="sidebar-bottom"><div class="sidebar-note"><span class="live-dot" id="sidebarDot" data-tone="neutral"></span><span id="sidebarConnection">等待同步状态</span></div><p class="sidebar-meta">Cloudflare DNS 流量调度<br><span id="appVersion">桃花酱出品</span></p><button class="logout-button" id="logoutButton" type="button" data-logout><svg aria-hidden="true"><use href="#i-logout"/></svg>退出登录</button></div>
 </aside>
 <div class="workspace">
-<header class="topbar"><div class="breadcrumb"><span>管理控制台</span><span aria-hidden="true">/</span><strong id="breadcrumbCurrent">运行总览</strong></div><div class="topbar-right"><span class="domain-chip" id="headerDomain">正在读取主域名…</span><span class="badge" id="dryBadge" data-tone="warning" hidden>演练模式</span></div></header>
+<header class="topbar"><div class="breadcrumb"><span>管理控制台</span><span aria-hidden="true">/</span><strong id="breadcrumbCurrent">运行总览</strong></div><div class="topbar-right"><span class="domain-chip" id="headerDomain">正在读取主域名…</span><span class="badge" id="dryBadge" data-tone="warning" hidden>演练模式</span><button class="theme-toggle" id="themeToggle" type="button" aria-label="切换深色模式" title="切换浅色 / 深色主题"><svg class="theme-icon-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="theme-icon-moon" aria-hidden="true"><use href="#i-moon"/></svg></button></div></header>
 <main id="mainContent" tabindex="-1">
 <div class="page-heading"><div><p class="eyebrow">桃花源 · 流量调度</p><h1 id="pageTitle">运行总览</h1><p class="page-description" id="pageDescription">关注解析去向与节点健康，让每一次切换都有依据。</p></div><div class="heading-actions"><button class="button" id="refreshButton" type="button"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>刷新状态</span></button><button class="button primary" id="probeButton" type="button" data-write disabled><svg aria-hidden="true"><use href="#i-pulse"/></svg><span>立即探测</span></button></div></div>
 <div class="notice" id="connectionNotice" data-tone="neutral" role="status" hidden><span id="connectionMessage"></span><button class="text-button" id="retryButton" type="button">重新连接</button></div>
@@ -60,6 +61,23 @@
 <section class="route-strip" aria-label="调度状态" id="routeStrip" hidden>
 <svg aria-hidden="true"><use href="#i-pulse"/></svg><div><strong id="routeTitle"></strong><p id="routeDetail"></p></div>
 <progress id="routeProgress" aria-label="主节点连续恢复进度" hidden></progress><a href="#routing" class="text-link">调整策略 ↗</a>
+</section>
+<section class="panel trend-panel" aria-labelledby="trendHeading">
+<div class="panel-heading trend-heading">
+<div><h2 id="trendHeading">节点延迟与健康趋势<span class="count-label" id="trendSampleCount">等待采样</span></h2><p id="trendSubtitle">最近 36 轮探测延迟波形，悬停查看各节点明细，点击图例可聚焦单条线路</p></div>
+<div class="segmented" role="group" aria-label="趋势指标切换">
+<button type="button" class="seg-btn active" data-trend-metric="a" aria-pressed="true">国内 ICMP</button>
+<button type="button" class="seg-btn" data-trend-metric="c" aria-pressed="false">本地 TCP</button>
+</div>
+</div>
+<div class="trend-body">
+<div class="trend-stage" id="trendStage">
+<svg class="trend-svg" id="trendSvg" role="img" aria-label="节点延迟趋势图"></svg>
+<div class="trend-empty" id="trendEmpty">等待探测数据积累后自动绘制延迟趋势曲线…</div>
+<div class="trend-tooltip" id="trendTooltip" hidden></div>
+</div>
+<div class="trend-legend" id="trendLegend"></div>
+</div>
 </section>
 <div class="overview-grid">
 <section class="panel node-overview-panel" aria-labelledby="nodeOverviewHeading"><div class="panel-heading"><div><h2 id="nodeOverviewHeading">节点健康状态<span class="count-label" id="overviewNodeCount">—</span></h2><p>国内 ICMP 与服务器 TCP 的最近探测结果</p></div><a class="text-link" href="#nodes">管理节点 <span aria-hidden="true">↗</span></a></div><div class="table-scroll"><table class="overview-table"><thead><tr><th scope="col">节点</th><th scope="col">判定</th><th scope="col">探测延迟</th><th scope="col">解析状态</th></tr></thead><tbody id="overviewNodeBody"><tr class="placeholder-row"><td colspan="4"><div class="empty-state compact"><span class="loading-ring" aria-hidden="true"></span><p>正在加载节点状态…</p></div></td></tr></tbody></table></div><div class="panel-foot"><span class="live-dot" data-tone="neutral" id="syncDot"></span><span id="syncText">等待首次同步</span><span class="foot-right">页面可见时每 5 秒刷新</span></div></section>
@@ -100,12 +118,12 @@
 </div>
 </section>
 <section class="view" data-view-panel="ping-api" aria-labelledby="pingApiHeading" hidden>
-<section class="panel"><div class="panel-heading"><div><h2 id="pingApiHeading">国内服务器一键部署</h2><p>国内服务器 Ping 国外节点，沿用原有 HTTP API 协议</p></div><a class="text-link" href="/tools/install-ping-api.sh" download>下载安装脚本 ↗</a></div><div class="form-fields ping-api-guide">
-<ol class="setup-steps"><li><strong>在国内服务器安装</strong><p>使用国内 Linux 服务器的 root 终端执行下方命令。支持使用 systemd 的 Debian / Ubuntu 及 RHEL 系；只需 Python 3、Ping 与 curl，不需要数据库。</p></li><li><strong>回填接口地址</strong><p>安装时填写国内服务器的公网 IP 或域名，脚本会生成含独立密钥的完整接口地址。复制到“调度策略 → 健康探测 → 国内探测接口”，保留 <code>{target}</code>。</p></li><li><strong>使用国内 ICMP 判定</strong><p>健康判定选择“仅国内 ICMP”，建议单次超时至少 6 秒。保存后点击“立即探测”，确认节点结果后再按需开启自动切换。</p></li></ol>
+<section class="panel"><div class="panel-heading"><div><h2 id="pingApiHeading">国内服务器一键部署</h2><p>用国内服务器探测国外节点连通性，国内无回包即可及时识别线路阻断或被墙并自动切换</p></div><a class="text-link" href="/tools/install-ping-api.sh" download>下载安装脚本 ↗</a></div><div class="form-fields ping-api-guide">
+<ol class="setup-steps"><li><strong>在国内服务器安装</strong><p>使用国内 Linux 服务器的 root 终端执行下方命令。支持使用 systemd 的 Debian / Ubuntu 及 RHEL 系；只需 Python 3、Ping 与 curl，不需要数据库。</p></li><li><strong>回填免 Token 接口地址</strong><p>安装完成后默认免 Token，直接将 <code>http://国内服务器IP:8788/ping?host={target}</code> 填入“调度策略 → 健康探测 → 国内探测接口”（保留 <code>{target}</code> 占位符，兼容 <code>/api/ping?url={target}</code>）。</p></li><li><strong>放行端口并启用国内判定</strong><p>在云厂商安全组与本机防火墙放行 TCP 8788（建议仅放行主控服务器 IP）。健康判定选择“仅国内 ICMP”（一般国内无法 Ping 通即视为线路阻断或被墙），保存后点“立即探测”验证。</p></li></ol>
 <label for="pingApiInstallCommand"><strong>一键安装命令</strong></label><textarea class="ping-api-command" id="pingApiInstallCommand" rows="4" readonly spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="pingApiInstallHelp"></textarea>
 <div class="ping-api-actions"><button class="button primary" type="button" id="copyPingApiCommand">复制安装命令</button><a class="button" href="#routing">填写国内接口</a><a class="text-link" href="/tools/ping_api.py" download>下载 API 源码 ↗</a></div><p class="form-message" id="copyPingApiMsg" role="status"></p>
 <p class="field-help" id="pingApiInstallHelp">安装后由 systemd 保持运行并开机启动。默认端口 8788，请在国内服务器安全组与防火墙放行主控服务器访问；可通过 <code>GTM_ALLOWED_CLIENTS</code> 进一步限制来源。脚本不会替你更改防火墙规则。</p>
-<div class="form-divider"></div><h3>接口与维护</h3><p>格式：<code>http://国内服务器:8788/ping?host={target}&amp;token=安装时生成的密钥</code>。成功返回 <code>code=200</code>，完整 Ping 后零回包返回 <code>code=-2</code>；接口、解析或系统异常返回未知结果。接口地址含密钥，请勿公开；公网使用建议配置 HTTPS，或限制为仅主控 IP 可访问。</p><p>查看服务：<code>systemctl status cf-gtm-ping-api</code></p><p>查看日志：<code>journalctl -u cf-gtm-ping-api -n 50 --no-pager</code></p><p>重复执行安装命令可更新程序并保留配置。卸载：<code>bash /tmp/cf-gtm-ping-api-install.sh --uninstall</code></p>
+<div class="form-divider"></div><h3>接口与维护</h3><p>格式：<code>http://国内服务器:8788/ping?host={target}</code>（兼容 <code>/api/ping?url={target}</code>）。连通返回 <code>code=200</code>（含 IP、节点名与延迟），国内探测全丢包（目标不可达或已被墙）返回 <code>code=-2</code>，系统或解析异常返回 <code>code=-1</code>。默认免 Token，建议在安全组或通过 <code>GTM_ALLOWED_CLIENTS</code> 仅放行主控 IP（如需启用密钥，可传 <code>GTM_API_TOKEN</code>）。</p><p>查看服务：<code>systemctl status cf-gtm-ping-api</code></p><p>查看日志：<code>journalctl -u cf-gtm-ping-api -n 50 --no-pager</code></p><p>重复执行安装命令可更新程序并保留配置。卸载：<code>bash /tmp/cf-gtm-ping-api-install.sh --uninstall</code></p>
 </div></section></section>
 <section class="view" data-view-panel="domain" aria-label="主域名与 Cloudflare 配置" hidden>
 <div class="domain-layout"><form method="post" class="panel settings-form" id="domainForm" data-config-form="domain"><div class="panel-heading"><div><h2>主域名配置</h2><p>Cloudflare 中用于流量调度的 DNS 记录</p></div><span class="unsaved-badge" hidden>有未保存修改</span></div><fieldset class="form-fields"><legend class="sr-only">主域名与 Cloudflare 凭据</legend><div class="form-grid">
@@ -118,7 +136,7 @@
 <section class="panel connection-panel" aria-labelledby="connectionHeading"><div class="panel-heading"><div><h2 id="connectionHeading">连接检查</h2><p>读取已保存配置对应的 DNS 记录</p></div></div><div class="panel-body"><div class="connection-status"><span class="status-marker" id="cfTestMarker" data-tone="neutral"><svg aria-hidden="true"><use href="#i-globe"/></svg></span><h3 id="cfTestTitle">尚未测试连接</h3><p id="cfTestDescription">保存配置后，可检查 Token 权限和主域名记录是否可读取。</p></div><button class="button full-button" id="testCFButton" type="button" data-write disabled><svg aria-hidden="true"><use href="#i-refresh"/></svg>测试已保存的配置</button><p class="field-help">连接检查不会提交表单中的未保存修改，也不会更改 DNS。</p><div id="cfTestResult" class="test-result" hidden></div></div></section></div>
 <div class="note-card"><svg aria-hidden="true"><use href="#i-shield"/></svg><p>Token 仅交给当前服务端保存与调用 Cloudflare。请为该站点授予所需的 DNS 读取与编辑权限，并使用 HTTPS 访问控制台。</p></div>
 </section>
-<section class="view" data-view-panel="logs" aria-labelledby="logsHeading" hidden><section class="panel"><div class="panel-heading"><div><h2 id="logsHeading">运行日志<span class="count-label" id="logCount">—</span></h2><p>由服务端提供的最近 50 条记录，最新记录在前</p></div><div class="log-filter"><label for="logFilter">日志级别</label><select id="logFilter"><option value="all">全部级别</option><option value="error">仅错误</option><option value="warn">仅警告</option><option value="info">仅信息</option></select></div></div><ol class="activity-list full-logs" id="logBody"><li class="empty-text">正在加载日志…</li></ol></section></section>
+<section class="view" data-view-panel="logs" aria-labelledby="logsHeading" hidden><section class="panel"><div class="panel-heading"><div><h2 id="logsHeading">运行日志<span class="count-label" id="logCount">—</span></h2><p>由服务端提供的最近 50 条记录，最新记录在前</p></div><div class="log-filter"><input type="search" id="logSearch" class="log-search-input" aria-label="搜索日志" placeholder="搜索节点或关键词" autocomplete="off"><label for="logFilter">日志级别</label><select id="logFilter"><option value="all">全部级别</option><option value="error">仅错误</option><option value="warn">仅警告</option><option value="info">仅信息</option></select></div></div><ol class="activity-list full-logs" id="logBody"><li class="empty-text">正在加载日志…</li></ol></section></section>
 <section class="view" data-view-panel="security" aria-label="账户安全设置" hidden><div class="security-layout"><form method="post" class="panel settings-form" id="passwordForm"><div class="panel-heading"><div><h2>修改面板密码</h2><p>使用当前密码验证本次修改</p></div></div><fieldset class="form-fields"><legend class="sr-only">修改密码</legend><div class="field"><label for="pwdOld">当前密码</label><input id="pwdOld" type="password" autocomplete="current-password" required></div><div class="field"><label for="pwdNew">新密码</label><input id="pwdNew" type="password" autocomplete="new-password" minlength="6" maxlength="256" required aria-describedby="passwordHelp"><p class="field-help" id="passwordHelp">至少 6 位，建议使用较长且不重复的密码。</p></div><div class="field"><label for="pwdConfirm">确认新密码</label><input id="pwdConfirm" type="password" autocomplete="new-password" minlength="6" maxlength="256" required></div></fieldset><div class="form-footer"><p class="form-message" id="pwdMsg" role="status"></p><button class="button primary" type="submit" data-write disabled>更新密码</button></div></form><section class="note-card security-note"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><h2>妥善保管访问凭据</h2><p>面板使用密码和会话登录。密码仅用于当前服务的身份验证。</p><p>完成管理后可退出登录；再次进入时需要重新验证身份。</p><button class="button" type="button" data-logout><svg aria-hidden="true"><use href="#i-logout"/></svg>退出当前会话</button></div></section></div></section>
 <footer class="page-footer"><span>桃花源 GTM <span aria-hidden="true">·</span> 桃花酱出品</span><span id="footerStatus">状态尚未同步</span></footer>
 </main></div>
