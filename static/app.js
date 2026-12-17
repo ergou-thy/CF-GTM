@@ -378,8 +378,36 @@
     const healthyCount = checked.filter((node) => node.healthy === true).length;
     const abnormalCount = checked.filter((node) => node.healthy === false).length;
     text("headerDomain", s.record_name || "尚未配置主域名");
-    text("curTarget", s.current || (s.cf_loaded === false ? "尚未读取解析" : "暂无解析目标"));
-    text("currentContext", s.cf_loaded === true ? (s.cf_stale ? "上次读取的解析 · 信息待更新" : `Cloudflare 已读取 · ${s.record_type || "DNS"} 记录`) : "尚未确认 Cloudflare 的实际解析");
+    const curEl = $("curTarget");
+    const curLabel = s.current || (s.cf_loaded === false ? "尚未读取解析" : "暂无解析目标");
+    const heroDot = make("span", "hero-live-dot");
+    heroDot.dataset.tone = s.cf_loaded !== true ? "neutral" : s.cf_stale ? "warning" : "success";
+    curEl.replaceChildren(heroDot, document.createTextNode(curLabel));
+    const rrIps = s.mode === "round_robin" && Array.isArray(s.dns_records) ? s.dns_records.filter((r) => r.type === "A" && r.content).map((r) => r.content) : [];
+    const ctxEl = $("currentContext");
+    if (s.cf_loaded === true && !s.cf_stale && rrIps.length) {
+      const wrap = make("span", "hero-ip-list");
+      for (const ip of rrIps) {
+        const pill = make("button", "hero-ip-pill");
+        pill.type = "button";
+        pill.title = "点击复制 IPv4";
+        const dot = make("span", "hero-ip-dot");
+        const txt = make("span", "", ip);
+        pill.append(dot, txt);
+        pill.addEventListener("click", async () => {
+          try {
+            if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(ip);
+            pill.classList.add("is-copied");
+            text(txt, `${ip} ✓`);
+            window.setTimeout(() => { pill.classList.remove("is-copied"); text(txt, ip); }, 1300);
+          } catch {}
+        });
+        wrap.append(pill);
+      }
+      ctxEl.replaceChildren(wrap);
+    } else {
+      text("currentContext", s.cf_loaded === true ? (s.cf_stale ? "上次读取的解析 · 信息待更新" : `Cloudflare 已读取 · ${s.record_type || "DNS"} 记录`) : "尚未确认 Cloudflare 的实际解析");
+    }
     const healthElement = $("healthSummary");
     healthElement.replaceChildren(document.createTextNode(checked.length ? String(healthyCount) : "—"), make("span", "metric-unit", ` / ${active.length}`));
     tone(healthElement, !checked.length ? "neutral" : healthyCount < active.length ? "warning" : "success");
@@ -403,6 +431,7 @@
     $("cfErrorNotice").hidden = !s.cf_error;
     text("cfErrorText", s.cf_error || "");
     renderCfSummary(); renderExtraNotices();
+    renderTrendChart();
     renderNodes($("overviewNodeBody"), nodes, overviewRows, makeOverviewRow, updateOverviewRow, 4);
     renderNodes($("nodeBody"), nodes, managementRows, makeManagementRow, updateManagementRow, 5);
     filterNodes(); renderLogs(); renderFreshness();
@@ -469,21 +498,50 @@
   function makeOverviewRow() {
     const row = make("tr");
     const identity = make("td"), statusCell = make("td"), probes = make("td"), syncCell = make("td");
-    const name = make("div", "node-name"), target = make("div", "node-target"), verdict = badge("未探测");
+    const nameWrap = make("div", "node-name-line"), lamp = make("span", "node-lamp"), name = make("div", "node-name");
+    nameWrap.append(lamp, name);
+    const metaLine = make("div", "node-meta-line"), target = make("div", "node-target");
+    const ipChip = make("button", "node-ip-chip"); ipChip.type = "button"; ipChip.title = "点击复制当前解析的 IPv4";
+    ipChip.addEventListener("click", async () => {
+      const ip = ipChip.dataset.ip || "";
+      if (!ip) return;
+      try {
+        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(ip);
+        ipChip.classList.add("is-copied");
+        text(ipChip, `${ip} ✓`);
+        window.setTimeout(() => { ipChip.classList.remove("is-copied"); if (ipChip.dataset.ip === ip) text(ipChip, ip); }, 1400);
+      } catch {}
+    });
+    metaLine.append(target, ipChip);
+    const verdict = badge("未探测");
     const apiLine = makeProbeLine("ICMP"), tcpLine = makeProbeLine("TCP"), sync = badge("待确认"), note = make("div", "node-status-note");
-    identity.append(name, target); statusCell.append(verdict); probes.append(apiLine, tcpLine); syncCell.append(sync, note);
+    const sparkRow = make("div", "node-spark-row"), sparkBars = make("span", "node-spark-bars"), uptime = make("span", "node-uptime");
+    sparkRow.append(sparkBars, uptime); sparkRow.hidden = true;
+    identity.append(nameWrap, metaLine, sparkRow); statusCell.append(verdict); probes.append(apiLine, tcpLine); syncCell.append(sync, note);
     row.append(identity, statusCell, probes, syncCell);
-    row._refs = { name, target, verdict, apiLine, tcpLine, sync, note };
+    row._refs = { lamp, name, target, ipChip, sparkRow, sparkBars, uptime, verdict, apiLine, tcpLine, sync, note };
     return row;
   }
   function updateOverviewRow(row, node) {
     const r = row._refs, s = state.status;
-    row.classList.toggle("is-current", node.current === true && s.cf_loaded && !s.cf_stale);
+    const isDown = hasProbe(node) && node.healthy === false;
+    const apiBad = node.api?.status && node.api.status !== "ok";
+    const tcpBad = node.tcp?.status && node.tcp.status !== "ok";
+    const lampState = !hasProbe(node) ? "idle" : isDown ? "down" : (apiBad || tcpBad) ? "warn" : "ok";
+    r.lamp.dataset.lamp = lampState;
+    r.lamp.title = lampState === "down" ? "故障 / 离线" : lampState === "warn" ? "单边探测异常" : lampState === "ok" ? "在线正常" : "等待探测";
+    row.classList.toggle("is-down", isDown);
+    row.classList.toggle("is-current", !isDown && node.current === true && s.cf_loaded && !s.cf_stale);
     text(r.name, node.name || node.target); text(r.target, node.target);
+    const ipStr = node.ip ? String(node.ip) : "";
+    r.ipChip.dataset.ip = ipStr;
+    r.ipChip.classList.toggle("is-empty", !ipStr);
+    if (!r.ipChip.classList.contains("is-copied")) text(r.ipChip, ipStr || "待解析 IPv4");
     const [value, level] = health(node); text(r.verdict, value); tone(r.verdict, level);
     updateProbeLine(r.apiLine, node.api, "ICMP"); updateProbeLine(r.tcpLine, node.tcp, "TCP");
     const [sync, syncLevel] = nodeSync(node, s); text(r.sync, sync); tone(r.sync, syncLevel);
     text(r.note, node.last_check ? `${String(node.last_check).slice(11)} 探测` : "暂无完成时间");
+    renderNodeSpark(r, node);
   }
   function makeManagementRow() {
     const row = make("tr");
@@ -567,9 +625,15 @@
   function renderLogs() {
     const logs = Array.isArray(state.status?.logs) ? state.status.logs : [];
     const filter = $("logFilter").value;
-    const filtered = filter === "all" ? logs : logs.filter((log) => log.level === filter || (filter === "warn" && log.level === "warning"));
-    text("logCount", filter === "all" ? `${logs.length} 条` : `${filtered.length} / ${logs.length} 条`);
-    const signature = JSON.stringify([filter, logs]);
+    const q = ($("logSearch")?.value || "").trim().toLowerCase();
+    const filtered = logs.filter((log) => {
+      const levelOk = filter === "all" || log.level === filter || (filter === "warn" && log.level === "warning");
+      if (!levelOk) return false;
+      if (!q) return true;
+      return `${log.ts || ""} ${log.msg || ""}`.toLowerCase().includes(q);
+    });
+    text("logCount", (filter === "all" && !q) ? `${logs.length} 条` : `${filtered.length} / ${logs.length} 条`);
+    const signature = JSON.stringify([filter, q, logs]);
     if (signature !== state.logSignature) {
       const scrollTop = $("logBody").scrollTop;
       $("logBody").replaceChildren(...(filtered.length ? filtered.map(makeLog) : [make("li", "empty-text", logs.length ? "没有符合筛选条件的日志" : "暂无运行日志")]));
@@ -829,6 +893,294 @@
       message("copyPingApiMsg", "已选中安装命令，请手动复制后在国内服务器执行。", "neutral");
     }
   });
+
+  // === 主题切换、节点心跳条与延迟趋势图 (gtm6) ===
+  const TREND_PALETTE = ["#a44d6d", "#2d8a6b", "#c97a2b", "#4b6fa8", "#8b5ca8", "#d95f59", "#2a8b9d", "#7b8c3b"];
+  let trendMetric = "a";
+  let trendFocusTarget = null;
+  let trendLastSlots = [];
+  let trendLastWidth = 760;
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+
+  function applyTheme(theme) {
+    const next = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", next === "dark" ? "#141114" : "#fbf9f6");
+    const btn = $("themeToggle");
+    if (btn) btn.setAttribute("aria-label", next === "dark" ? "切换浅色模式" : "切换深色模式");
+    try { localStorage.setItem("gtm-theme", next); } catch {}
+  }
+  (function initTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem("gtm-theme"); } catch {}
+    applyTheme(saved === "dark" ? "dark" : "light");
+    const btn = $("themeToggle");
+    if (btn) btn.addEventListener("click", () => {
+      applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+      renderTrendChart();
+    });
+  })();
+
+  function renderNodeSpark(refs, node) {
+    const hist = Array.isArray(node.history) ? node.history.slice(-18) : [];
+    if (!hist.length) { refs.sparkRow.hidden = true; return; }
+    refs.sparkRow.hidden = false;
+    const vals = hist.map((h) => h.a ?? h.c).filter((v) => typeof v === "number");
+    const maxSqrt = Math.max(Math.sqrt(80), ...vals.map((v) => Math.sqrt(Math.max(1, v))));
+    const frag = document.createDocumentFragment();
+    for (const h of hist) {
+      const partial = h.ok && (h.a == null || h.c == null);
+      const cls = !h.ok ? "is-fail" : partial ? "is-warn" : "is-ok";
+      const bar = make("span", `spark-bar ${cls}`);
+      const ms = h.a ?? h.c;
+      const pct = !h.ok ? 100 : Math.max(32, Math.min(100, Math.round((Math.sqrt(Math.max(1, ms ?? 25)) / maxSqrt) * 100)));
+      bar.style.height = `${pct}%`;
+      bar.title = `${h.t || ""} · ${!h.ok ? "故障离线" : partial ? `单边异常 (${ms ?? "—"}ms)` : `正常 ${ms ?? "—"}ms`}`;
+      frag.append(bar);
+    }
+    refs.sparkBars.replaceChildren(frag);
+    const up = typeof node.uptime_pct === "number" ? node.uptime_pct : null;
+    refs.uptime.classList.toggle("is-down", up !== null && up < 80);
+    refs.uptime.classList.toggle("is-warn", up !== null && up >= 80 && up < 100);
+    text(refs.uptime, up !== null ? `可用 ${up}%` : "");
+  }
+
+  function renderTrendChart() {
+    const svg = $("trendSvg"), empty = $("trendEmpty"), legend = $("trendLegend"), tt = $("trendTooltip");
+    if (!svg || !state.status) return;
+    const allNodes = Array.isArray(state.status.nodes) ? state.status.nodes : [];
+    const nodes = allNodes.filter((n) => n.enabled !== false);
+    const seriesList = nodes.map((n, idx) => ({
+      node: n,
+      color: TREND_PALETTE[idx % TREND_PALETTE.length],
+      history: Array.isArray(n.history) ? n.history : [],
+    }));
+    const maxLen = Math.max(0, ...seriesList.map((s) => s.history.length));
+    text("trendSampleCount", maxLen ? `最近 ${maxLen} 轮` : "等待采样");
+    if (!seriesList.length || maxLen === 0) {
+      svg.replaceChildren();
+      empty.hidden = false;
+      legend.replaceChildren();
+      tt.hidden = true;
+      trendLastSlots = [];
+      return;
+    }
+    empty.hidden = true;
+
+    const stage = $("trendStage");
+    const rectW = stage ? Math.round(stage.clientWidth) : 0;
+    const rectH = stage ? Math.round(stage.clientHeight) : 0;
+    const W = Math.max(320, rectW || 760);
+    const H = Math.max(176, rectH || 212);
+    trendLastWidth = W;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const PL = 52, PR = 18, PT = 18, PB = 30;
+    const plotW = W - PL - PR, plotH = H - PT - PB;
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const gridColor = isDark ? "rgba(255,255,255,0.08)" : "rgba(68,34,56,0.09)";
+    const baseColor = isDark ? "rgba(255,255,255,0.14)" : "rgba(68,34,56,0.16)";
+    const axisColor = isDark ? "#a798a1" : "#786d73";
+
+    const refSeries = seriesList.reduce((best, cur) => (cur.history.length >= best.history.length ? cur : best), seriesList[0]);
+    const count = refSeries.history.length;
+    const slots = [];
+    for (let i = 0; i < count; i++) {
+      const refItem = refSeries.history[i];
+      slots.push({ t: refItem?.t || `#${i + 1}`, items: [] });
+    }
+
+    let maxMs = 40;
+    for (const s of seriesList) {
+      const offset = count - s.history.length;
+      for (let i = 0; i < count; i++) {
+        const h = i >= offset ? s.history[i - offset] : null;
+        const val = h ? (trendMetric === "a" ? h.a : h.c) : null;
+        if (typeof val === "number" && val > maxMs) maxMs = val;
+        slots[i].items.push({ series: s, h, val });
+      }
+    }
+    const yMax = Math.ceil((maxMs * 1.18) / 20) * 20;
+    const xAt = (i) => count <= 1 ? PL + plotW * 0.5 : PL + (i / (count - 1)) * plotW;
+    const yAt = (v) => PT + plotH - (Math.min(v, yMax) / yMax) * plotH;
+    trendLastSlots = slots.map((slot, i) => ({ ...slot, x: xAt(i) }));
+
+    const frag = document.createDocumentFragment();
+    const defs = svgEl("defs");
+    seriesList.forEach((s, idx) => {
+      const grad = svgEl("linearGradient", { id: `tg-${idx}`, x1: "0", y1: "0", x2: "0", y2: "1" });
+      grad.append(svgEl("stop", { offset: "0%", "stop-color": s.color, "stop-opacity": isDark ? "0.28" : "0.2" }));
+      grad.append(svgEl("stop", { offset: "100%", "stop-color": s.color, "stop-opacity": "0.0" }));
+      defs.append(grad);
+    });
+    frag.append(defs);
+
+    const ticks = 4;
+    for (let i = 0; i <= ticks; i++) {
+      const v = Math.round((yMax / ticks) * i);
+      const y = Math.round(yAt(v)) + 0.5;
+      frag.append(svgEl("line", { x1: PL, y1: y, x2: W - PR, y2: y, stroke: i === 0 ? baseColor : gridColor, "stroke-dasharray": i === 0 ? "none" : "3 4", "stroke-width": 1 }));
+      const lbl = svgEl("text", { x: PL - 10, y: y + 3.5, fill: axisColor, stroke: "none", "font-size": 11, "text-anchor": "end" });
+      lbl.textContent = `${v}ms`;
+      frag.append(lbl);
+    }
+
+    const xSteps = Math.min(count, W < 520 ? 3 : 6);
+    const seenX = new Set();
+    for (let k = 0; k < xSteps; k++) {
+      const idx = xSteps === 1 ? 0 : Math.round((k / (xSteps - 1)) * (count - 1));
+      if (seenX.has(idx)) continue;
+      seenX.add(idx);
+      const lbl = svgEl("text", { x: xAt(idx), y: H - 9, fill: axisColor, stroke: "none", "font-size": 11, "text-anchor": k === 0 ? "start" : k === xSteps - 1 ? "end" : "middle" });
+      lbl.textContent = slots[idx]?.t || "";
+      frag.append(lbl);
+    }
+
+    const cross = svgEl("line", { id: "trendCross", x1: 0, y1: PT, x2: 0, y2: PT + plotH, stroke: isDark ? "rgba(224,125,161,.55)" : "rgba(164,77,109,.45)", "stroke-width": 1, "stroke-dasharray": "3 3", visibility: "hidden" });
+    frag.append(cross);
+
+    seriesList.forEach((s, idx) => {
+      const dimmed = trendFocusTarget && trendFocusTarget !== s.node.target;
+      const isCur = s.node.current === true;
+      const group = svgEl("g", { opacity: dimmed ? "0.18" : "1" });
+      const segments = [];
+      let seg = [];
+      const fails = [];
+      for (let i = 0; i < count; i++) {
+        const entry = slots[i].items[idx];
+        if (entry.h && typeof entry.val === "number") {
+          seg.push([xAt(i), yAt(entry.val)]);
+        } else {
+          if (seg.length) { segments.push(seg); seg = []; }
+          if (entry.h && !entry.h.ok) fails.push(xAt(i));
+        }
+      }
+      if (seg.length) segments.push(seg);
+
+      for (const pts of segments) {
+        if (pts.length === 1) {
+          group.append(svgEl("circle", { cx: pts[0][0], cy: pts[0][1], r: isCur ? 4.2 : 3.2, fill: s.color, stroke: isDark ? "#1c171c" : "#ffffff", "stroke-width": 1.5 }));
+          continue;
+        }
+        let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+        for (let i = 1; i < pts.length; i++) {
+          const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+          const cx = ((x0 + x1) / 2).toFixed(1);
+          d += ` C ${cx} ${y0.toFixed(1)}, ${cx} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+        }
+        if (isCur || trendFocusTarget === s.node.target) {
+          const areaD = `${d} L ${pts[pts.length - 1][0].toFixed(1)} ${(PT + plotH).toFixed(1)} L ${pts[0][0].toFixed(1)} ${(PT + plotH).toFixed(1)} Z`;
+          group.append(svgEl("path", { d: areaD, fill: `url(#tg-${idx})`, stroke: "none" }));
+        }
+        group.append(svgEl("path", { d, fill: "none", stroke: s.color, "stroke-width": isCur ? 2.4 : 1.7, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+        const lastPt = pts[pts.length - 1];
+        if (isCur) group.append(svgEl("circle", { cx: lastPt[0], cy: lastPt[1], r: 6, fill: s.color, stroke: "none", opacity: "0.22" }));
+        group.append(svgEl("circle", { cx: lastPt[0], cy: lastPt[1], r: isCur ? 3.4 : 2.6, fill: s.color, stroke: isDark ? "#1c171c" : "#ffffff", "stroke-width": 1.5 }));
+      }
+      for (const fx of fails) {
+        group.append(svgEl("circle", { cx: fx, cy: PT + plotH - 4, r: 3.2, fill: "#d64c5f", stroke: "none" }));
+      }
+      frag.append(group);
+    });
+
+    svg.replaceChildren(frag);
+
+    const legFrag = document.createDocumentFragment();
+    seriesList.forEach((s) => {
+      const vals = s.history.map((h) => trendMetric === "a" ? h.a : h.c).filter((v) => typeof v === "number");
+      const lastV = vals.length ? vals[vals.length - 1] : null;
+      const avgV = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      const chip = make("button", "trend-chip");
+      chip.type = "button";
+      if (trendFocusTarget === s.node.target) chip.classList.add("is-focused");
+      else if (trendFocusTarget) chip.classList.add("is-dimmed");
+      const dot = make("span", "trend-chip-dot"); dot.style.background = s.color;
+      const name = make("span", "trend-chip-name", s.node.name || s.node.target);
+      chip.append(dot, name);
+      if (s.node.current) chip.append(make("span", "trend-chip-cur", "主"));
+      const metaParts = [];
+      if (lastV !== null) metaParts.push(`${lastV}ms`);
+      if (avgV !== null && vals.length > 1) metaParts.push(`均 ${avgV}ms`);
+      if (typeof s.node.uptime_pct === "number") metaParts.push(`${s.node.uptime_pct}%`);
+      chip.append(make("span", "trend-chip-meta", metaParts.join(" · ") || "暂无数据"));
+      chip.addEventListener("click", () => {
+        trendFocusTarget = trendFocusTarget === s.node.target ? null : s.node.target;
+        renderTrendChart();
+      });
+      legFrag.append(chip);
+    });
+    legend.replaceChildren(legFrag);
+  }
+
+  document.querySelectorAll("[data-trend-metric]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      trendMetric = btn.dataset.trendMetric;
+      document.querySelectorAll("[data-trend-metric]").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-pressed", String(active));
+      });
+      renderTrendChart();
+    });
+  });
+
+  const trendSvgEl = $("trendSvg");
+  if (trendSvgEl) {
+    trendSvgEl.addEventListener("mousemove", (event) => {
+      if (!trendLastSlots.length) return;
+      const rect = trendSvgEl.getBoundingClientRect();
+      if (!rect.width) return;
+      const mx = ((event.clientX - rect.left) / rect.width) * trendLastWidth;
+      let nearest = trendLastSlots[0], bestDist = Math.abs(mx - nearest.x);
+      for (const slot of trendLastSlots) {
+        const d = Math.abs(mx - slot.x);
+        if (d < bestDist) { bestDist = d; nearest = slot; }
+      }
+      const cross = $("trendCross");
+      if (cross) { cross.setAttribute("x1", nearest.x); cross.setAttribute("x2", nearest.x); cross.setAttribute("visibility", "visible"); }
+      const tt = $("trendTooltip");
+      const head = make("div", "trend-tt-time");
+      head.append(make("span", "", nearest.t), make("span", "", trendMetric === "a" ? "国内 ICMP" : "本地 TCP"));
+      const rows = [head];
+      for (const item of nearest.items) {
+        const row = make("div", "trend-tt-row");
+        const nm = make("span", "trend-tt-name");
+        const dot = make("span", "trend-tt-dot"); dot.style.background = item.series.color;
+        nm.append(dot, document.createTextNode(item.series.node.name || item.series.node.target));
+        const valText = !item.h ? "未测" : typeof item.val === "number" ? `${item.val} ms` : item.h.ok ? "正常" : "异常";
+        const valEl = make("span", "trend-tt-val", valText);
+        if (item.h && !item.h.ok) valEl.style.color = "#ff8a9b";
+        row.append(nm, valEl);
+        rows.push(row);
+      }
+      tt.replaceChildren(...rows);
+      tt.hidden = false;
+      const flipLeft = (event.clientX - rect.left) > rect.width * 0.56;
+      tt.style.left = flipLeft ? "12px" : "auto";
+      tt.style.right = flipLeft ? "auto" : "12px";
+    });
+    trendSvgEl.addEventListener("mouseleave", () => {
+      const cross = $("trendCross");
+      if (cross) cross.setAttribute("visibility", "hidden");
+      const tt = $("trendTooltip");
+      if (tt) tt.hidden = true;
+    });
+  }
+
+  if ($("logSearch")) $("logSearch").addEventListener("input", renderLogs);
+  if (typeof ResizeObserver === "function" && $("trendStage")) {
+    let resizeRaf = 0;
+    new ResizeObserver(() => {
+      cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => renderTrendChart());
+    }).observe($("trendStage"));
+  }
+
   changeView(); syncInteractivity();
   if (!document.hidden) { state.ticker = window.setInterval(renderFreshness, 1000); void loadStatus(); }
 })();
